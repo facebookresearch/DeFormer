@@ -28,6 +28,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--stems", default=None, help="comma-separated subset of slots to write")
     p.add_argument("--overlap", type=float, default=0.5, help="window overlap fraction in [0, 1)")
     p.add_argument("--batch-size", type=int, default=1, help="windows per forward pass (memory grows ~linearly)")
+    p.add_argument("--sequential", nargs="?", const=1, default=0, type=int, metavar="N", help="decode in groups of N slots (default: all at once; --sequential alone means 1, one stem at a time)")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--format", default="wav", choices=["wav", "flac"], help="output container")
     return p.parse_args(argv)
@@ -41,7 +42,7 @@ def main(argv=None) -> None:
     subtype = "FLOAT" if args.format == "wav" else "PCM_24"
     for path in args.inputs:
         wav, sr = read_audio(path)
-        for name, stem in separator.separate(wav, sr, stems).items():
+        for name, stem in separator.separate(wav, sr, stems, sequential=args.sequential).items():
             write_audio(args.out / path.stem / f"{name}.{args.format}", stem, sr, subtype)
         print(f"{path} -> {args.out / path.stem}")
 

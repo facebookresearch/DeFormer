@@ -146,18 +146,23 @@ class DeFormer(nn.Module):
             levels.append((skip, sizes, sizes_in))
         return x, levels
 
-    def _decode(self, x: torch.Tensor, levels: list, rows_per_item: int, summed_readout: bool = False):
+    def _decode(self, x: torch.Tensor, levels: list, rows_per_item: int, summed_readout: bool = False,
+                slot_indices: tp.Optional[tp.Sequence[int]] = None):
         """Shared decoder. x [B*r, C, Fr, T]; each skip [B, ...] is repeated r times along the batch."""
         for fusion, upsample, (skip, sizes, sizes_in) in zip(
                 self.fusions, self.upsamplers, reversed(levels)):
             x = fusion(x, skip.repeat_interleave(rows_per_item, dim=0))
             if summed_readout and isinstance(upsample, PerSlotReadout):
                 x = upsample.forward_summed(x, sizes, sizes_in)
+            elif slot_indices is not None and isinstance(upsample, PerSlotReadout):
+                x = upsample.forward_subset(x, sizes, sizes_in, slot_indices)
             else:
                 x = upsample(x, sizes, sizes_in)
         return x                                                        # [B*r, 2C, F, T]
 
-    def forward(self, mix: torch.Tensor, additivity_mask: tp.Optional[torch.Tensor] = None):
+    def forward(self, mix: torch.Tensor, additivity_mask: tp.Optional[torch.Tensor] = None,
+                keep_slots: tp.Optional[tp.Sequence[int]] = None,
+                sequential: int = 0):
         """Separate a batch of fixed-length mixtures.
 
         Args:
@@ -165,6 +170,15 @@ class DeFormer(nn.Module):
             additivity_mask: optional [B, K] {0,1}. If given, the masked slot
                 latents are also summed and decoded once (the latent-additivity
                 probe), and the call returns (stems, probe [B, C, L]).
+            keep_slots: optional sequence of slot indices. If given, only those
+                slots are decoded (the bottleneck still mixes all K); the returned
+                stems hold just the kept slots, in the given order.
+            sequential: group size for a chunked decode (inference only).
+                0 decodes every wanted slot as one batch (the stock behavior);
+                N > 0 decodes in groups of N slots, releasing each group
+                before the next, so the peak memory is one group's decode
+                however many stems are produced. 1 is one stem at a time;
+                larger groups trade memory for speed.
         Returns:
             stems [B, K, C, L] (and the probe when requested).
         """
@@ -178,8 +192,30 @@ class DeFormer(nn.Module):
             # slots with the one shared decoder: K is folded onto the batch axis.
             latent, levels = self._encode(spec)
             slots = self.bottleneck(latent)                             # [B, K, Fr, T, C]
-            stems_spec = self._decode(slots.permute(0, 1, 4, 2, 3).flatten(0, 1), levels, self.n_slots)
-        stems = self._istft(stems_spec, B)[..., :L]
+            keep = list(keep_slots) if keep_slots is not None else list(range(self.n_slots))
+            if sequential:
+                # Decode in groups of `sequential` slots: the latents and the
+                # encoder levels stay put (they are small); each group's
+                # activations are released before the next group starts, so
+                # the peak is one group's decode however many stems are made.
+                g = max(1, int(sequential))
+                parts = []
+                for s in range(0, len(keep), g):
+                    chunk = keep[s:s + g]
+                    sub_g = slots[:, chunk]                             # [B, g, Fr, T, C]
+                    spec_g = self._decode(sub_g.permute(0, 1, 4, 2, 3).flatten(0, 1),
+                                          levels, len(chunk), slot_indices=chunk)
+                    parts.append(self._istft(spec_g, B))
+                    del sub_g, spec_g
+                stems = torch.cat(parts, dim=1)[..., :L]
+            elif keep_slots is not None:
+                sub = slots[:, keep]                                    # [B, K', Fr, T, C]
+                stems_spec = self._decode(sub.permute(0, 1, 4, 2, 3).flatten(0, 1),
+                                          levels, len(keep), slot_indices=keep)
+                stems = self._istft(stems_spec, B)[..., :L]
+            else:
+                stems_spec = self._decode(slots.permute(0, 1, 4, 2, 3).flatten(0, 1), levels, self.n_slots)
+                stems = self._istft(stems_spec, B)[..., :L]
         if additivity_mask is None:
             return stems
         # Additivity probe (training only): decode the sum of the selected slot latents once; the
