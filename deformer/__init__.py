@@ -23,7 +23,8 @@ if os.environ.get("DEFORMER_DISABLE_CUDNN", "").strip().lower() in ("1", "true",
 
 from .inference import Separator, export_checkpoint, load_model, read_audio, write_audio
 from .model import SLOT_NAMES, DeFormer, DeFormerConfig
+from .separators import SEPARATORS, build_separator
 
 __version__ = "1.0.0"
-__all__ = ["SLOT_NAMES", "DeFormer", "DeFormerConfig", "Separator", "export_checkpoint", "load_model",
-           "read_audio", "write_audio"]
+__all__ = ["SEPARATORS", "SLOT_NAMES", "DeFormer", "DeFormerConfig", "Separator", "build_separator",
+           "export_checkpoint", "load_model", "read_audio", "write_audio"]

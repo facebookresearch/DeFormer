@@ -12,6 +12,7 @@ or a path to a set JSON (audio under `data_root`).
 `--checkpoint` accepts a release checkpoint or a training checkpoint (best.pt / checkpoint.pt).
 """
 import argparse
+import typing as tp
 from pathlib import Path
 
 import torch
@@ -19,9 +20,11 @@ import torch
 from deformer.config import load_env, resolve_eval_set
 from deformer.evaluate import evaluate, write_results
 from deformer.model import DeFormer, DeFormerConfig
+from deformer.separators import add_separator_args, build_separator
+from deformer.utils import resolve_device
 
 
-def load_any(path: str, device: str) -> DeFormer:
+def load_any(path: str, device: tp.Union[str, torch.device]) -> DeFormer:
     """Load a release checkpoint, or the model of a training checkpoint."""
     state = torch.load(path, map_location="cpu", weights_only=False)
     config = state["config"] if "format_version" in state else state["config"]["model"]
@@ -31,21 +34,19 @@ def load_any(path: str, device: str) -> DeFormer:
 
 
 def main() -> None:
+    """Evaluate one checkpoint and write the results JSON."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--set", default="moisesdb_test_windows")
     p.add_argument("--output", required=True)
     p.add_argument("--workers", type=int, default=32, help="CPU processes for cSDR")
-    p.add_argument("--fast-mps", action="store_true", help="evaluate the opt-in BF16 Apple Silicon path")
     p.add_argument("--limit", type=int, default=None, help="score only the first N windows")
+    p.add_argument("--device", default="auto", help="cuda, mps, cpu or auto (default: best available)")
+    add_separator_args(p)
     args = p.parse_args()
     eval_set, root = resolve_eval_set(load_env(), args.set)
-    if args.fast_mps:
-        from deformer.fast_mps import FastMPS
-        model = FastMPS(load_any(args.checkpoint, "cpu"))
-    else:
-        model = load_any(args.checkpoint, "cuda" if torch.cuda.is_available() else "cpu")
-    results = evaluate(model, eval_set, root, args.workers, limit=args.limit)
+    model = load_any(args.checkpoint, resolve_device(args.device))
+    results = evaluate(model, eval_set, root, args.workers, limit=args.limit, separator=build_separator(args, model))
     write_results(results | {"checkpoint": str(Path(args.checkpoint).resolve()), "set": str(eval_set)}, args.output)
     print({k: round(v, 2) for k, v in results["summary"].items()})
 
