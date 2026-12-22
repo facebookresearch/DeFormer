@@ -66,11 +66,13 @@ class SeparationTrainer(Trainer):
         augment = AugmentConfig(**OmegaConf.to_container(self.cfg.data.augment))
         dataset = self._dataset("train", augment, 0, self.tcfg.seed)
         start = self.step * self.grad_accum * self.tcfg.batch_size
+        # pin_memory is CUDA-only; on MPS/CPU it raises, and non_blocking has nothing to overlap.
+        pin = self.device.type == "cuda"
         loader = DataLoader(dataset, self.tcfg.batch_size, sampler=StreamSampler(start),
-                            num_workers=self.cfg.data.num_workers, pin_memory=True, persistent_workers=True,
+                            num_workers=self.cfg.data.num_workers, pin_memory=pin, persistent_workers=True,
                             prefetch_factor=4, multiprocessing_context="spawn")  # fork + OpenMP can deadlock
         for batch in loader:
-            yield {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
+            yield {k: v.to(self.device, non_blocking=pin) for k, v in batch.items()}
 
     # ------------------------------------------------------------------ steps
     def forward(self, batch: dict) -> tp.Tuple[torch.Tensor, torch.Tensor]:

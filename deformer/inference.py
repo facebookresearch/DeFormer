@@ -102,7 +102,9 @@ class Separator:
         seg = self.cfg.segment_samples
         n = wav.shape[-1]
         # Inputs shorter than one window are zero-padded to a full window.
-        wav = torch.nn.functional.pad(wav.float().cpu(), (0, max(0, seg - n)))
+        wav = wav.float().cpu()
+        if n < seg:
+            wav = torch.nn.functional.pad(wav, (0, seg - n))
         starts = self._window_starts(wav.shape[-1])
         # Overlap-add weight: a Hann window floored at 1e-2, so the first and last samples of the
         # song (covered by a single window edge) still get a non-zero weight.
@@ -118,12 +120,12 @@ class Separator:
                 acc[..., s:s + seg] += stems * weight
                 norm[s:s + seg] += weight
         # Dividing by the realised weight sum makes the result exact for any overlap; drop the padding.
-        return (acc / norm.clamp_min(1e-8))[..., :n]
+        # Both buffers are private. Reuse them to avoid a second full-song allocation.
+        return acc.div_(norm.clamp_min_(1e-8))[..., :n]
 
     def separate(self, wav: torch.Tensor, sample_rate: tp.Optional[int] = None,
                  stems: tp.Optional[tp.Sequence[str]] = None) -> tp.Dict[str, torch.Tensor]:
         """[C, N] (or [N]) at `sample_rate` -> {slot name: [C, N]} at the same rate."""
-        import torchaudio
         sample_rate = int(sample_rate or self.cfg.sample_rate)
         # Bring the input to the model's format: [channels, samples], stereo, model sample rate.
         wav = wav.float().reshape(-1, wav.shape[-1])
@@ -132,6 +134,7 @@ class Separator:
             wav = wav.repeat(2, 1)
         n_in = wav.shape[-1]
         if sample_rate != self.cfg.sample_rate:
+            import torchaudio
             wav = torchaudio.functional.resample(wav, sample_rate, self.cfg.sample_rate)
         # Separate the whole signal with overlap-add.
         out = self.separate_tensor(wav)                                       # [K, C, N']

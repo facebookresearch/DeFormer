@@ -122,6 +122,12 @@ If the GPU runs out of memory, add `--low-memory` (`deformer.low_memory.LowMemor
 the large layers in slices and fits on 16 GB GPUs. The outputs match the default up to bf16 rounding
 (MoisesDB scores within 0.01 dB of the table above).
 
+The CLI and evaluation script prefer CUDA, then MPS, then CPU. On Apple Silicon, `--device mps`
+uses tiled attention with the frozen environment. Use `--no-mps-inference` to disable it.
+For opt-in BF16 blocks and fused rotation, add `--fast-mps` (PyTorch 2.16+ with Metal shader
+and BF16 support). This can change the samples. Unsupported MPS setups warn and fall back to
+tiled attention. Both modes support `--low-memory`.
+
 ```python
 from deformer import Separator, load_model, read_audio, write_audio
 
