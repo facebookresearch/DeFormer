@@ -4,14 +4,24 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 """Opt-in mixed-precision inference on Apple Silicon. No changes to training or checkpoint keys."""
+import contextlib
 import functools
+import warnings
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .model import DeFormer
-from .model.layers import JointAttention
+from .inference import Separator
+from .low_memory import _sliced
+from .model.blocks import JointFusionLayer
+from .model.layers import JointAttention, ResidualAttention, ResidualMLP
+from .mps import (
+    MPSLowMemorySeparator,
+    MPSSeparator,
+    _bf16_autocast_supported,
+    mps_inference,
+)
 
 
 @functools.lru_cache(maxsize=1)
@@ -45,99 +55,97 @@ def _rotate(packed, norm, cos, sin, slot):
     return out.transpose(1, 2)
 
 
-class _Attention(nn.Module):
-    """Run native SDPA on small groups of independent rows, preserving the entire attended axis."""
-
-    def __init__(self, layer: JointAttention):
-        """Reuse the loaded projection and positional weights."""
-        super().__init__()
-        self.layer = layer
-
-    def forward(self, x: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
-        """Keep the original sequence positions and normalization scales."""
-        layer = self.layer
-        batch, length, width = x.shape
-        cos, sin = layer.rope(ids)
-        chunks = []
-        for rows in x.split(8):
-            packed = layer.qkv(rows).contiguous()
-            if layer.head_dim == 64 and packed.dtype == torch.bfloat16:
-                q = _rotate(packed, layer.q_norm, cos, sin, 0)
-                k = _rotate(packed, layer.k_norm, cos, sin, 1)
-                v = packed.view(len(rows), length, 3, layer.num_heads, 64)[:, :, 2].transpose(1, 2)
-            else:
-                q, k, v = packed.view(len(rows), length, 3, layer.num_heads, -1).permute(2, 0, 3, 1, 4)
-                q = layer.rope.rotate(layer.q_norm(q), cos, sin).to(v.dtype)
-                k = layer.rope.rotate(layer.k_norm(k), cos, sin).to(v.dtype)
-            chunks.append(F.scaled_dot_product_attention(q, k, v))
-        return layer.out(torch.cat(chunks).transpose(1, 2).reshape(batch, length, width))
+def _attention(layer: JointAttention, x: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
+    """Use native SDPA over complete sequences, bounding the number of independent rows."""
+    batch, length, width = x.shape
+    cos, sin = layer.rope(ids)
+    chunks = []
+    for rows in x.split(8):
+        packed = layer.qkv(rows).contiguous()
+        if (layer.head_dim == 64 and packed.dtype == torch.bfloat16 and cos.shape == sin.shape == (length, 64)
+                and all(t.dtype == torch.float32 and t.is_contiguous()
+                        for t in (cos, sin, layer.q_norm.scale, layer.k_norm.scale))):
+            q = _rotate(packed, layer.q_norm, cos, sin, 0)
+            k = _rotate(packed, layer.k_norm, cos, sin, 1)
+            v = packed.view(len(rows), length, 3, layer.num_heads, 64)[:, :, 2].transpose(1, 2)
+        else:
+            q, k, v = packed.view(len(rows), length, 3, layer.num_heads, -1).permute(2, 0, 3, 1, 4)
+            q = layer.rope.rotate(layer.q_norm(q), cos, sin).to(v.dtype)
+            k = layer.rope.rotate(layer.k_norm(k), cos, sin).to(v.dtype)
+        chunks.append(F.scaled_dot_product_attention(q, k, v))
+    return layer.out(torch.cat(chunks).transpose(1, 2).reshape(batch, length, width))
 
 
-class _Rows(nn.Module):
-    """Bound intermediates on an independent axis. The residual stays in BF16 in De-Mix."""
+def _bf16_norm(layer):
+    """Cache the converted affine parameters and avoid autocast promoting the residual to FP32."""
+    weight = layer.weight.detach().bfloat16()
+    bias = layer.bias.detach().bfloat16()
 
-    def __init__(self, layer: nn.Module, axis: int, size: int):
-        """Set a fixed limit on independent rows."""
-        super().__init__()
-        self.layer, self.axis, self.size = layer, axis, size
-
-    def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
-        """Pair corresponding chunks for the two-input decoder fusion layers."""
-        parts = [x.split(self.size, self.axis) for x in inputs]
-        result = torch.cat([self.layer(*group) for group in zip(*parts)], self.axis)
-        torch.mps.synchronize()
-        return result
-
-
-class _Norm(nn.Module):
-    """Avoid promoting the residual stream back to FP32 under MPS autocast."""
-
-    def __init__(self, layer: nn.LayerNorm):
-        """Convert the private copy of the affine parameters once."""
-        super().__init__()
-        self.layer = layer.bfloat16()
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Use BF16 input and output for LayerNorm."""
+    def forward(x):
+        """Normalize in the dtype of the De-Mix residual stream."""
         with torch.autocast("mps", enabled=False):
-            return self.layer(x)
+            return F.layer_norm(x, layer.normalized_shape, weight, bias, layer.eps)
+    return forward
 
 
-class FastMPS(DeFormer):
-    """Inference-only adapter for a strictly loaded, FP32 release model."""
+def _supported(device):
+    """Probe once per separation, before changing the model or allocating attention scores."""
+    if torch.__version__ < (2, 16) or not _bf16_autocast_supported(device):
+        return False
+    try:
+        _kernel()
+    except (AttributeError, RuntimeError, SyntaxError):
+        return False
+    return True
 
-    def __init__(self, source: DeFormer):
-        """Construct a private module tree so the caller can still use the reference model."""
-        if torch.__version__ < (2, 16) or not torch.backends.mps.is_available():
-            raise RuntimeError("--fast-mps requires Apple MPS and PyTorch 2.16 or newer")
-        if not torch.backends.mps.is_macos_or_newer(14, 0):
-            raise RuntimeError("--fast-mps requires BF16 support on macOS 14 or newer")
-        super().__init__(source.cfg)
-        self.load_state_dict(source.state_dict())
-        self.eval().to("mps")
-        net = self.bottleneck
+
+@contextlib.contextmanager
+def _fast_blocks(model, low_memory):
+    """Temporarily specialize the MPS context, restoring every override even after an error."""
+    net = model.bottleneck
+    blocks = set(net.blocks.modules())
+    # Medium at batch size one: four attention rows and one MLP time step.
+    limit = 2**21 if low_memory else 7 * 2**20
+    with contextlib.ExitStack() as stack:
+        stack.callback(setattr, net, "embed", net.embed)
         net.embed = nn.Parameter(net.embed.detach().bfloat16(), requires_grad=False)
-        for block in net.blocks:
-            for residual in (block.time_attn, block.freq_attn, block.mlp):
-                residual.norm = _Norm(residual.norm)
-            block.time_attn.attn = _Attention(block.time_attn.attn)
-            block.freq_attn.attn = _Attention(block.freq_attn.attn)
-            block.time_attn = _Rows(block.time_attn, 0, 4)
-            block.freq_attn = _Rows(block.freq_attn, 0, 4)
-            block.mlp = _Rows(block.mlp, -2, 1)
-        for i, fusion in enumerate(self.fusions):
-            fusion.attn.attn = _Attention(fusion.attn.attn)
-            self.fusions[i] = _Rows(fusion, 0, 1)
-        self.eval()
+        for module in model.modules():
+            if isinstance(module, JointAttention):
+                forward = functools.partial(_attention, module)
+            elif isinstance(module, nn.LayerNorm) and module in blocks:
+                forward = _bf16_norm(module)
+            elif isinstance(module, ResidualAttention):
+                forward = _sliced(module.forward, limit if module in blocks else min(limit, 2**22))
+            elif isinstance(module, ResidualMLP):
+                forward = _sliced(module.forward, 2**21 if module in blocks else min(limit, 2**22), dim=-2)
+            elif isinstance(module, JointFusionLayer):
+                forward = _sliced(module.forward, min(limit, 2**22), streams=2)
+            else:
+                continue
+            if "forward" in vars(module):
+                stack.callback(setattr, module, "forward", module.forward)
+            else:
+                stack.callback(delattr, module, "forward")
+            module.forward = forward
+        yield
 
-    def _body_autocast(self, x):
-        """Leave both spectral transforms outside autocast."""
-        return torch.autocast("mps", dtype=torch.bfloat16)
 
-    @torch.no_grad()
-    def forward(self, mix: torch.Tensor) -> torch.Tensor:
-        """Run the upstream forward and release cached workspace after the frame exits."""
-        out = super().forward(mix)
-        torch.mps.synchronize()
-        torch.mps.empty_cache()
-        return out
+class FastMPSSeparator(MPSSeparator):
+    """Opt-in fused attention with the compatibility implementation as a fallback."""
+
+    low_memory = False
+
+    def separate_tensor(self, wav: torch.Tensor) -> torch.Tensor:
+        """Select the implementation once per track, outside the overlap-add loop."""
+        if not _supported(self.device):
+            warnings.warn("Fast MPS needs PyTorch 2.16+, BF16 and Metal shader support. Using tiled MPS instead.",
+                          stacklevel=2)
+            return super().separate_tensor(wav)
+        with mps_inference(self.model), _fast_blocks(self.model, self.low_memory):
+            return Separator.separate_tensor(self, wav)
+
+
+class FastMPSLowMemorySeparator(FastMPSSeparator, MPSLowMemorySeparator):
+    """Use smaller slices on the fast path and preserve low-memory mode on fallback."""
+
+    low_memory = True

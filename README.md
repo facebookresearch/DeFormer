@@ -122,8 +122,11 @@ If the GPU runs out of memory, add `--low-memory` (`deformer.low_memory.LowMemor
 the large layers in slices and fits on 16 GB GPUs. The outputs match the default up to bf16 rounding
 (MoisesDB scores within 0.01 dB of the table above).
 
-On Apple Silicon, `--device mps` enables the MPS inference path (`--no-mps-inference` disables it; it can be
-combined with `--low-memory`).
+The CLI and evaluation script prefer CUDA, then MPS, then CPU. On Apple Silicon, `--device mps`
+uses tiled attention with the frozen environment. Use `--no-mps-inference` to disable it.
+For opt-in BF16 blocks and fused rotation, add `--fast-mps` (PyTorch 2.16+ with Metal shader
+and BF16 support). This can change the samples. Unsupported MPS setups warn and fall back to
+tiled attention. Both modes support `--low-memory`.
 
 ```python
 from deformer import Separator, load_model, read_audio, write_audio
@@ -133,21 +136,6 @@ wav, sr = read_audio("song.wav")
 for name, stem in separator.separate(wav, sr).items():
     write_audio(f"separated/{name}.wav", stem, sr)
 ```
-
-### Optional fast inference on Apple Silicon
-
-Pass `--fast-mps` instead of `--device` to use BF16 transformer blocks, sliced attention and
-a fused Metal kernel for 64-wide heads. This can change the separated samples. The default
-path is unchanged. The option needs PyTorch 2.16 or newer on a Mac with BF16 support.
-The frozen Mac environment uses PyTorch 2.11. For 44.1 kHz input you can run from the checkout:
-
-```sh
-uv run --no-project --python 3.13 --with torch==2.16.0 --with numpy --with soundfile \
-    python -m deformer.cli --fast-mps --ckpt deformer_m.pt --overlap 0.5 song.flac
-```
-
-Other sample rates require a compatible TorchAudio installation for resampling.
-The evaluation script also accepts `--fast-mps` in an environment with the evaluation dependencies.
 
 ## Training
 

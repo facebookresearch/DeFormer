@@ -12,8 +12,13 @@ import torch
 from deformer.inference import Separator
 from deformer.low_memory import LowMemorySeparator
 from deformer.model import DeFormer, DeFormerConfig
-from deformer.mps import MPSSeparator, MPSLowMemorySeparator
-from deformer.separators import SEPARATORS, add_separator_args, build_separator, separator_name
+from deformer.mps import MPSLowMemorySeparator, MPSSeparator
+from deformer.separators import (
+    SEPARATORS,
+    add_separator_args,
+    build_separator,
+    separator_name,
+)
 
 SMALL = dict(segment_samples=44100, dims=[4, 16, 32], slot_width=32, n_demix_layers=1)
 

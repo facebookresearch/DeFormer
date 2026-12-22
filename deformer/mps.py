@@ -84,7 +84,7 @@ _HOOKED_LAYERS = (ResidualAttention, ResidualMLP, JointFusionLayer, BandSplitUp)
 
 def _slotwise_forward(model: DeFormer, original: tp.Callable, device: torch.device) -> tp.Callable:
     """`DeFormer.forward` that decodes the K slots one at a time through the shared decoder."""
-    def forward(mix: torch.Tensor, additivity_mask: tp.Optional[torch.Tensor] = None):
+    def decode(mix: torch.Tensor, additivity_mask: tp.Optional[torch.Tensor] = None):
         if additivity_mask is not None:          # training-only probe; keep the plain forward
             return original(mix, additivity_mask)
         B, _, L = mix.shape
@@ -106,7 +106,11 @@ def _slotwise_forward(model: DeFormer, original: tp.Callable, device: torch.devi
                         x = upsample(x, sizes, sizes_in)
                 outputs.append(x)
             stems_spec = torch.stack(outputs, dim=1).flatten(0, 1)      # [B*K, 2C, F, T]
-        out = model._istft(stems_spec, B)[..., :L]
+        return model._istft(stems_spec, B)[..., :L]
+
+    def forward(mix: torch.Tensor, additivity_mask: tp.Optional[torch.Tensor] = None):
+        """Release decoder temporaries before emptying the Metal cache."""
+        out = decode(mix, additivity_mask)
         _release_cache(device)
         return out
     return forward
