@@ -127,6 +127,21 @@ for name, stem in separator.separate(wav, sr).items():
     write_audio(f"separated/{name}.wav", stem, sr)
 ```
 
+### Optional fast inference on Apple Silicon
+
+Pass `--fast-mps` instead of `--device` to use BF16 transformer blocks, sliced attention and
+a fused Metal kernel for 64-wide heads. This can change the separated samples. The default
+path is unchanged. The option needs PyTorch 2.16 or newer on a Mac with BF16 support.
+The frozen Mac environment uses PyTorch 2.11. For 44.1 kHz input you can run from the checkout:
+
+```sh
+uv run --no-project --python 3.13 --with torch==2.16.0 --with numpy --with soundfile \
+    python -m deformer.cli --fast-mps --ckpt deformer_m.pt --overlap 0.5 song.flac
+```
+
+Other sample rates require a compatible TorchAudio installation for resampling.
+The evaluation script also accepts `--fast-mps` in an environment with the evaluation dependencies.
+
 ## Training
 
 ```bash

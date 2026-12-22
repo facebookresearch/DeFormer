@@ -36,10 +36,15 @@ def main() -> None:
     p.add_argument("--set", default="moisesdb_test_windows")
     p.add_argument("--output", required=True)
     p.add_argument("--workers", type=int, default=32, help="CPU processes for cSDR")
+    p.add_argument("--fast-mps", action="store_true", help="evaluate the opt-in BF16 Apple Silicon path")
     p.add_argument("--limit", type=int, default=None, help="score only the first N windows")
     args = p.parse_args()
     eval_set, root = resolve_eval_set(load_env(), args.set)
-    model = load_any(args.checkpoint, "cuda" if torch.cuda.is_available() else "cpu")
+    if args.fast_mps:
+        from deformer.fast_mps import FastMPS
+        model = FastMPS(load_any(args.checkpoint, "cpu"))
+    else:
+        model = load_any(args.checkpoint, "cuda" if torch.cuda.is_available() else "cpu")
     results = evaluate(model, eval_set, root, args.workers, limit=args.limit)
     write_results(results | {"checkpoint": str(Path(args.checkpoint).resolve()), "set": str(eval_set)}, args.output)
     print({k: round(v, 2) for k, v in results["summary"].items()})
