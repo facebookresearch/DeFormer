@@ -145,6 +145,17 @@ class PerSlotReadout(nn.Module):
         out = [up(xs[:, k], sizes, sizes_out) for k, up in enumerate(self.slots)]
         return torch.stack(out, dim=1).flatten(0, 1)
 
+    def forward_subset(self, x: torch.Tensor, sizes: list, sizes_out: list,
+                       indices: tp.Sequence[int]) -> torch.Tensor:
+        """x [B*len(indices), Cin, Fr', T] -> [B*len(indices), Cout, Fr, T].
+
+        Applies slot `indices[j]`'s own readout to the j-th row group, so a
+        subset decode uses the same per-slot weights as the full decode.
+        """
+        xs = x.view(-1, len(indices), *x.shape[1:])
+        out = [self.slots[k](xs[:, j], sizes, sizes_out) for j, k in enumerate(indices)]
+        return torch.stack(out, dim=1).flatten(0, 1)
+
     def forward_summed(self, x: torch.Tensor, sizes: list, sizes_out: list) -> torch.Tensor:
         """Sum of all K readouts of one tensor: x [B, Cin, Fr', T] -> [B, Cout, Fr, T]."""
         return sum(up(x, sizes, sizes_out) for up in self.slots)

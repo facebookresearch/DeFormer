@@ -97,7 +97,8 @@ class Separator:
         return starts
 
     @torch.no_grad()
-    def separate_tensor(self, wav: torch.Tensor) -> torch.Tensor:
+    def separate_tensor(self, wav: torch.Tensor, keep: tp.Optional[tp.Sequence[int]] = None,
+                        sequential: int = 0) -> torch.Tensor:
         """[C, N] at the model rate -> [K, C, N] (on CPU)."""
         seg = self.cfg.segment_samples
         n = wav.shape[-1]
@@ -113,15 +114,24 @@ class Separator:
         for i in range(0, len(starts), self.batch_size):
             batch = starts[i:i + self.batch_size]
             chunks = torch.stack([wav[:, s:s + seg] for s in batch]).to(self.device)  # [b, C, seg]
-            out = self.model(chunks).float().cpu()                               # [b, K, C, seg]
+            kw = {}
+            if keep is not None:
+                kw["keep_slots"] = keep
+            if sequential:
+                kw["sequential"] = sequential
+            out = (self.model(chunks, **kw) if kw else self.model(chunks)).float().cpu()  # [b, K', C, seg]
             for s, stems in zip(batch, out):
-                acc[..., s:s + seg] += stems * weight
+                if keep is None:
+                    acc[..., s:s + seg] += stems * weight
+                else:
+                    acc[keep, :, s:s + seg] += stems * weight
                 norm[s:s + seg] += weight
         # Dividing by the realised weight sum makes the result exact for any overlap; drop the padding.
         return (acc / norm.clamp_min(1e-8))[..., :n]
 
     def separate(self, wav: torch.Tensor, sample_rate: tp.Optional[int] = None,
-                 stems: tp.Optional[tp.Sequence[str]] = None) -> tp.Dict[str, torch.Tensor]:
+                 stems: tp.Optional[tp.Sequence[str]] = None,
+                 sequential: int = 0) -> tp.Dict[str, torch.Tensor]:
         """[C, N] (or [N]) at `sample_rate` -> {slot name: [C, N]} at the same rate."""
         import torchaudio
         sample_rate = int(sample_rate or self.cfg.sample_rate)
@@ -133,8 +143,10 @@ class Separator:
         n_in = wav.shape[-1]
         if sample_rate != self.cfg.sample_rate:
             wav = torchaudio.functional.resample(wav, sample_rate, self.cfg.sample_rate)
-        # Separate the whole signal with overlap-add.
-        out = self.separate_tensor(wav)                                       # [K, C, N']
+        # Separate the whole signal with overlap-add. When a subset of stems is
+        # requested, decode only those slots (unrequested rows of `out` stay zero).
+        keep = [self.cfg.sources.index(n) for n in stems] if stems else None
+        out = self.separate_tensor(wav, keep=keep, sequential=sequential)     # [K, C, N']
         # Keep the requested stems, resampled back to the input rate and trimmed to its length,
         # so they line up sample for sample with the input.
         names = list(stems or self.cfg.sources)
