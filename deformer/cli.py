@@ -7,7 +7,7 @@
 
     deformer-separate --ckpt deformer_m.pt song.wav other.flac -o separated/
 
-writes separated/<song>/<slot>.wav for every slot (or only --stems).
+writes separated/<song>/<slot>.<format> for every slot (or only --stems).
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--overlap", type=float, default=0.5, help="window overlap fraction in [0, 1)")
     p.add_argument("--batch-size", type=int, default=1, help="windows per forward pass (memory grows ~linearly)")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    p.add_argument("--format", default="wav", choices=["wav", "flac"], help="output container")
+    p.add_argument("--format", default="wav", choices=["wav", "flac", "ogg"], help="output container")
     return p.parse_args(argv)
 
 
@@ -38,7 +38,7 @@ def main(argv=None) -> None:
     args = parse_args(argv)
     separator = Separator(load_model(args.ckpt, args.device), args.overlap, args.batch_size)
     stems = args.stems.split(",") if args.stems else None
-    subtype = "FLOAT" if args.format == "wav" else "PCM_24"
+    subtype = {"wav": "FLOAT", "flac": "PCM_24", "ogg": "VORBIS"}[args.format]
     for path in args.inputs:
         wav, sr = read_audio(path)
         for name, stem in separator.separate(wav, sr, stems).items():
