@@ -42,7 +42,17 @@ def write_audio(path: tp.Union[str, Path], wav: torch.Tensor, sample_rate: int,
     import soundfile as sf
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(path), wav.detach().float().cpu().numpy().T, int(sample_rate), subtype=subtype)
+    data = wav.detach().float().cpu().numpy().T
+    if subtype == "VORBIS":
+        # libsndfile segfaults on one-shot Vorbis writes of full-length
+        # buffers (2026-12-21: 8.0M frames -> SIGSEGV; 1.4M frames worked).
+        # Stream the write in blocks instead.
+        with sf.SoundFile(str(path), "w", samplerate=int(sample_rate),
+                          channels=data.shape[1], subtype=subtype) as f:
+            for i in range(0, len(data), 65536):
+                f.write(data[i:i + 65536])
+    else:
+        sf.write(str(path), data, int(sample_rate), subtype=subtype)
 
 
 def export_checkpoint(model: DeFormer, path: tp.Union[str, Path], dtype: torch.dtype = torch.float32) -> None:
