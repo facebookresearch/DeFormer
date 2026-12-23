@@ -15,6 +15,12 @@ All notable changes to this project are documented in this file.
   with tiled attention and decodes one stem at a time to bound memory. MoisesDB scores match the
   default within about 0.1 dB (within 0.015 dB on All). `Separator` and the CUDA and CPU paths are
   unchanged. (#1, thanks @djtuBIG-MaliceX)
+- Faster attention: `--fast-attention` in `deformer-separate` and `scripts/evaluate.py`, and
+  `deformer.fast_attention.FastAttentionSeparator` in Python. It applies the QK-norm and rotary embedding
+  in bf16, making separation 19-29% faster per window and lowering peak memory from 23-25 GiB to
+  17-18 GiB (H100, released checkpoints). It can be combined with `--low-memory` but not with the MPS
+  path. MoisesDB scores match the default within about 0.06 dB (within 0.01 dB on All); the separator
+  warns about this when created. (#5, thanks @0xDELUXA)
 
 ## [1.0.0]
 
