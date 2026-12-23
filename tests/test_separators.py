@@ -9,6 +9,7 @@ import argparse
 import pytest
 import torch
 
+from deformer.fast_attention import FastAttentionSeparator, FastLowMemorySeparator
 from deformer.inference import Separator
 from deformer.low_memory import LowMemorySeparator
 from deformer.model import DeFormer, DeFormerConfig
@@ -37,7 +38,9 @@ def parse(*argv):
 @pytest.mark.parametrize("argv,cls", [((), Separator), (("--low-memory",), LowMemorySeparator),
                                      (("--mps-inference",), MPSSeparator),
                                      (("--mps-inference", "--low-memory"), MPSLowMemorySeparator),
-                                     (("--no-mps-inference",), Separator)])
+                                     (("--no-mps-inference",), Separator),
+                                     (("--fast-attention",), FastAttentionSeparator),
+                                     (("--low-memory", "--fast-attention"), FastLowMemorySeparator)])
 def test_builds_registered_class(model, argv, cls):
     """Each option set builds the class registered under its name."""
     separator = build_separator(parse(*argv), model)
@@ -61,3 +64,9 @@ def test_unsupported_configuration_raises(model, monkeypatch):
     monkeypatch.delitem(SEPARATORS, "low_memory")
     with pytest.raises(ValueError, match="unsupported separator configuration 'low_memory'"):
         build_separator(parse("--low-memory"), model)
+
+
+def test_fast_attention_with_mps_raises(model):
+    """Both replace the attention forward, so the combination is not registered."""
+    with pytest.raises(ValueError, match="--fast-attention cannot be combined with the MPS path"):
+        build_separator(parse("--mps-inference", "--fast-attention"), model)

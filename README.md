@@ -122,6 +122,10 @@ If the GPU runs out of memory, add `--low-memory` (`deformer.low_memory.LowMemor
 the large layers in slices and fits on 16 GB GPUs. The outputs match the default up to bf16 rounding
 (MoisesDB scores within 0.01 dB of the table above).
 
+`--fast-attention` (`deformer.fast_attention.FastAttentionSeparator`) speeds up separation by skipping fp32
+copies in the attention layers. Using it may slightly change the results: MoisesDB scores varied by up to
+0.06 dB from the reported ones. It cannot be combined with the MPS inference path.
+
 On Apple Silicon, `--device mps` enables the MPS inference path (`--no-mps-inference` disables it; it can be
 combined with `--low-memory`).
 

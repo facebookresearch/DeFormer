@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import typing as tp
 
+from .fast_attention import FastAttentionSeparator, FastLowMemorySeparator
 from .inference import Separator
 from .low_memory import LowMemorySeparator
 from .model import DeFormer
@@ -31,6 +32,8 @@ SEPARATORS: tp.Dict[str, tp.Type[Separator]] = {
     "low_memory": LowMemorySeparator,
     "mps": MPSSeparator,
     "mps_low_memory": MPSLowMemorySeparator,
+    "fast_attention": FastAttentionSeparator,
+    "fast_attention_low_memory": FastLowMemorySeparator,
 }
 # Separator constructor arguments that may come from the command line.
 _SEPARATOR_KWARGS = ("overlap", "batch_size")
@@ -39,6 +42,7 @@ _SEPARATOR_KWARGS = ("overlap", "batch_size")
 def add_separator_args(parser: argparse.ArgumentParser) -> None:
     """Add the options that choose and configure the separator."""
     parser.add_argument("--low-memory", action="store_true", help="run the large layers in slices (fits 16 GB GPUs)")
+    parser.add_argument("--fast-attention", action="store_true", help="faster attention, outputs differ by rounding")
     parser.add_argument("--mps-inference", action=argparse.BooleanOptionalAction, default=None,
                         help="use the MPS inference path (default: on for --device mps)")
 
@@ -53,13 +57,20 @@ def _mps_enabled(args: argparse.Namespace) -> bool:
 
 
 def separator_name(args: argparse.Namespace) -> str:
-    """Registry name of the separator that the parsed options ask for."""
+    """Registry name of the separator that the parsed options ask for.
+
+    Raises:
+        ValueError: if the options ask for a combination that is not supported.
+    """
     mps = _mps_enabled(args)
+    fast_attention = getattr(args, "fast_attention", False)
     low_memory = getattr(args, "low_memory", False)
-    if mps and low_memory:
-        return "mps_low_memory"
+    if mps and fast_attention:
+        raise ValueError("unsupported separator configuration: --fast-attention cannot be combined with the MPS path")
     if mps:
-        return "mps"
+        return "mps_low_memory" if low_memory else "mps"
+    if fast_attention:
+        return "fast_attention_low_memory" if low_memory else "fast_attention"
     return "low_memory" if low_memory else "default"
 
 
