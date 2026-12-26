@@ -30,6 +30,10 @@ class AdversarialTrainer(SeparationTrainer):
         acfg = self.tcfg.adversarial
         discriminator = MultiScaleSTFTDiscriminator(n_ffts=acfg.n_ffts, filters=acfg.filters)
         self.adv = AdversarialLoss(discriminator).to(self.device)
+        # Processes are seeded differently: start them all from rank 0's discriminator, as DDP does for the model.
+        if torch.distributed.is_initialized():
+            for p in self.adv.parameters():
+                torch.distributed.broadcast(p.data, src=0)
         self.disc_optimizer = torch.optim.AdamW(self.adv.discriminator.parameters(), lr=self.tcfg.lr,
                                                 betas=tuple(self.tcfg.betas))
         self.crop = int(acfg.crop_seconds * self.cfg.model.sample_rate)
