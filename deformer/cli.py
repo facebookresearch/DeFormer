@@ -40,6 +40,10 @@ def main(argv=None) -> None:
     device = resolve_device(args.device)
     separator = build_separator(args, load_model(args.ckpt, device))
     stems = args.stems.split(",") if args.stems else None
+    sources = separator.cfg.sources
+    unknown = [name for name in stems or () if name not in sources]
+    if unknown:
+        raise ValueError(f"unknown stems {', '.join(map(repr, unknown))}; available: {', '.join(sources)}")
     subtype = "FLOAT" if args.format == "wav" else "PCM_24"
     for path in args.inputs:
         wav, sr = read_audio(path)
